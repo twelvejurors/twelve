@@ -6,8 +6,8 @@ export const dynamic = 'force-dynamic'
 const digest = (s: string) => createHash('sha256').update(s).digest()
 
 function allowed(req: Request) {
-  const expected = process.env.ADMIN_PASSWORD
-  const given = req.headers.get('x-admin-password') ?? ''
+  const expected = (process.env.ADMIN_PASSWORD ?? '').trim()
+  const given = (req.headers.get('x-admin-password') ?? '').trim()
   if (!expected) return false
   return timingSafeEqual(digest(given), digest(expected))
 }

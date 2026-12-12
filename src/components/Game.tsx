@@ -10,6 +10,10 @@ import Socials from './Socials'
 const TAGLINE =
   "Twelve jurors. One case. No clock: you deliberate until all twelve agree. Get it right and you're summoned again. Get it wrong and you're dismissed. Everyone knows who you are."
 
+const clearJoinParam = () => {
+  if (window.location.search) window.history.replaceState(null, '', window.location.pathname)
+}
+
 const initials = (name: string) =>
   name
     .split(/\s+/)
@@ -39,6 +43,10 @@ export default function Game() {
   const [busy, setBusy] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   const [dark, setDark] = useState(false)
+  const [invite, setInvite] = useState<Room | null>(null)
+  const [inviteNote, setInviteNote] = useState('')
+  const [waiting, setWaiting] = useState<{ n: number; size: number } | null>(null)
+  const [copied, setCopied] = useState(false)
   const fileRef = useRef<HTMLDivElement>(null)
 
   // ------------------------------------------------------------ loading
@@ -109,7 +117,28 @@ export default function Game() {
       if (dead) return
       setCaseIds((ids.data ?? []).map((c) => c.id as string))
       if (st.data) setJurySize(st.data.jury_size)
-      if (seat.data?.[0]) setRoomId(seat.data[0].room_id)
+      const current = seat.data?.[0]?.room_id ?? null
+      if (current) setRoomId(current)
+
+      // Invitation link: /?join=<room id>
+      const joinId = new URLSearchParams(window.location.search).get('join')
+      if (joinId && joinId !== current) {
+        const r = /^[0-9a-f-]{36}$/i.test(joinId)
+          ? await sb.from('rooms').select('*').eq('id', joinId).maybeSingle()
+          : { data: null }
+        const n = r.data
+          ? (await sb.from('seats').select('player_id', { count: 'exact', head: true }).eq('room_id', joinId).eq('left', false)).count ?? 0
+          : 0
+        if (dead) return
+        const own = ' Here is your own next case.'
+        if (!r.data) setInviteNote('This invitation link is not valid.' + own)
+        else if (r.data.status !== 'open') setInviteNote('The jury you were invited to has already started.' + own)
+        else if (p?.seen.includes(r.data.case_id)) setInviteNote("You were invited to a case you've already heard." + own)
+        else if (n >= r.data.size) setInviteNote('The jury you were invited to is full.' + own)
+        else setInvite(r.data as Room)
+        if (!r.data || r.data.status !== 'open') clearJoinParam()
+      } else if (joinId) clearJoinParam()
+
       if (!p) setShowCard(true)
       setReady(true)
       loadBoard()
@@ -170,7 +199,43 @@ export default function Game() {
     const seen = new Set(me?.seen ?? [])
     return caseIds.find((id) => !seen.has(id)) ?? null
   }, [caseIds, me])
-  const caseId = roomId ? (room?.case_id ?? null) : nextCaseId
+  const caseId = roomId ? (room?.case_id ?? null) : (invite?.case_id ?? nextCaseId)
+
+  // How many jurors are already waiting on the jury this player would join.
+  useEffect(() => {
+    if (roomId || !caseId || !ready) {
+      setWaiting(null)
+      return
+    }
+    const sb = getSupabase()
+    let dead = false
+    const load = async () => {
+      const base = sb.from('rooms').select('id, size, status')
+      const { data: rooms } = invite
+        ? await base.eq('id', invite.id)
+        : await base.eq('case_id', caseId).eq('status', 'open').order('created_at').limit(20)
+      const list = (rooms ?? []) as { id: string; size: number; status: string }[]
+      if (dead) return
+      if (!list.length) return setWaiting(null)
+      const { data: taken } = await sb
+        .from('seats')
+        .select('room_id')
+        .in('room_id', list.map((r) => r.id))
+        .eq('left', false)
+      if (dead) return
+      for (const r of list) {
+        const n = (taken ?? []).filter((x) => x.room_id === r.id).length
+        if (r.status === 'open' && n < r.size) return setWaiting({ n, size: r.size })
+      }
+      setWaiting(null)
+    }
+    load()
+    const t = setInterval(load, 10000)
+    return () => {
+      dead = true
+      clearInterval(t)
+    }
+  }, [roomId, caseId, ready, invite])
 
   useEffect(() => {
     if (!caseId) return
@@ -222,10 +287,36 @@ export default function Game() {
     if (!me) return setShowCard(true)
     setBusy(true)
     setNotice('')
-    const { data, error } = await getSupabase().rpc('join_next_case')
+    const sb = getSupabase()
+    const { data, error } = invite ? await sb.rpc('join_room', { rid: invite.id }) : await sb.rpc('join_next_case')
     setBusy(false)
+    if (invite) {
+      setInvite(null)
+      clearJoinParam()
+      if (error) return setNotice(`${error.message} Take a seat again for your own next case.`)
+    }
     if (error) return setNotice('Could not take a seat. Try again.')
     if (data) setRoomId(data as string)
+  }
+
+  async function shareInvite() {
+    if (!roomId) return
+    const url = `${window.location.origin}/?join=${roomId}`
+    const free = Math.max(size - shown.length, 0)
+    const text = `Join my jury on Twelve. ${free} seat${free === 1 ? '' : 's'} left.`
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: 'Twelve', text, url })
+      } catch {}
+      return
+    }
+    try {
+      await navigator.clipboard.writeText(url)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2500)
+    } catch {
+      window.prompt('Copy this invitation link:', url)
+    }
   }
 
   async function updateSeat(patch: Partial<Pick<Seat, 'vote' | 'final' | 'left'>>) {
@@ -273,7 +364,10 @@ export default function Game() {
   const allFinal = shown.length > 0 && shown.every((s) => s.final)
   const split = room?.status === 'deliberating' && allFinal && guilty > 0 && notGuilty > 0
 
-  let statusText = 'Read the file, then take a seat.'
+  let statusText =
+    waiting && waiting.n > 0
+      ? `${waiting.n} of ${waiting.size} jurors waiting. Take a seat to join them.`
+      : 'Read the file, then take a seat.'
   if (room?.status === 'open') statusText = `Waiting for jurors ${shown.length}/${size}`
   else if (split) statusText = 'Everyone locked, but the jury is split. Someone has to unlock.'
   else if (room?.status === 'deliberating') {
@@ -324,6 +418,29 @@ export default function Game() {
 
       <main className="mx-auto max-w-6xl px-4 py-4">
         {fatal && <p className="mb-4 rounded border border-guilty p-3 text-sm text-guilty">{fatal}</p>}
+
+        {invite && !roomId && (
+          <div className="mb-4 rounded-lg border-2 border-accent bg-card p-4 text-sm">
+            <p className="font-type text-lg">You&apos;ve been invited to a jury.</p>
+            <p className="mt-1">
+              Case {invite.case_id}
+              {waiting ? `: ${waiting.n} of ${waiting.size} seats taken` : ''}. Read the file below, then take a seat to
+              join them.
+            </p>
+            <button
+              onClick={() => {
+                setInvite(null)
+                clearJoinParam()
+              }}
+              className="mt-2 text-xs text-muted underline"
+            >
+              No thanks, show my own next case
+            </button>
+          </div>
+        )}
+        {inviteNote && !invite && !roomId && (
+          <p className="mb-4 rounded-lg border border-line bg-card p-3 text-sm">{inviteNote}</p>
+        )}
 
         {finished ? (
           <div className="rounded-lg border border-line bg-card p-6 text-center">
@@ -461,6 +578,20 @@ export default function Game() {
                       <p className="mt-1 text-sm text-muted">Your streak: {me?.record ?? 0}</p>
                       <button onClick={leave} disabled={busy} className={`${btn} mt-3 w-full bg-oxblood text-white`}>
                         Go to my next case
+                      </button>
+                    </div>
+                  )}
+
+                  {mySeat && room?.status === 'open' && (
+                    <div className="rounded border border-dashed border-accent p-3 text-sm">
+                      <p className="font-semibold">
+                        {shown.length} of {size} jurors seated. {Math.max(size - shown.length, 0)} more needed.
+                      </p>
+                      <p className="mt-0.5 text-xs text-muted">
+                        Bring people in: anyone who opens your link sits on this jury.
+                      </p>
+                      <button onClick={shareInvite} className={`${btn} mt-2 w-full border-2 border-accent text-accent`}>
+                        {copied ? 'Link copied' : 'Invite people to this jury'}
                       </button>
                     </div>
                   )}

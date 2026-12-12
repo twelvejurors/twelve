@@ -23,7 +23,7 @@ export default function Admin() {
     async (pw: string, body: Record<string, unknown>) => {
       const res = await fetch('/api/admin', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-admin-password': pw },
+        headers: { 'Content-Type': 'application/json', 'x-admin-password': pw.trim() },
         body: JSON.stringify(body),
       })
       const out = await res.json().catch(() => ({ error: 'Bad response.' }))
