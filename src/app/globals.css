@@ -1,0 +1,44 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --paper: #f4efe6;
+  --card: #fffdf8;
+  --ink: #1f1a17;
+  --muted: #6b625a;
+  --line: #d9cfc0;
+  --oxblood: #5b1220;
+  --accent: #7a1a2c;
+  --guilty: #b3261e;
+  --notguilty: #0f8b8d;
+}
+.dark {
+  --paper: #141110;
+  --card: #1e1a18;
+  --ink: #ece5da;
+  --muted: #a1968a;
+  --line: #3a322d;
+  --accent: #e08a9a;
+  --guilty: #ef5b50;
+  --notguilty: #35c2c4;
+}
+
+@theme inline {
+  --color-paper: var(--paper);
+  --color-card: var(--card);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-oxblood: var(--oxblood);
+  --color-accent: var(--accent);
+  --color-guilty: var(--guilty);
+  --color-notguilty: var(--notguilty);
+  --font-type: var(--font-special-elite), "Courier New", monospace;
+}
+
+html { color-scheme: light; }
+html.dark { color-scheme: dark; }
+body { background: var(--paper); color: var(--ink); }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; opacity: 0.5; }

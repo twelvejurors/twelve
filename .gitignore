@@ -1,0 +1,12 @@
+node_modules
+.next
+.vercel
+.env
+.env.*
+!.env.example
+next-env.d.ts
+*.tsbuildinfo
+
+# These hold the answers. They never go into git.
+cases.json
+supabase/seed.sql
